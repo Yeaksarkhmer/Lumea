@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LUMEA ENTERPRISE LUXURY - Production (V19)</title>
+  
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300;400;500;600;700&family=Siemreap&display=swap" rel="stylesheet">
+  
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+
+  <style>
+    body { font-family: 'Alexandria', 'Siemreap', sans-serif; background-color: #FBF9F6; color: #1A1110; }
+    .luxury-gradient { background: linear-gradient(135deg, #1A1110 0%, #2A1A18 100%); }
+    .gold-text { color: #D4AF37; }
+    .gold-border { border-color: #D4AF37; }
+    .luxury-input { width: 100%; padding: 0.65rem 0.75rem; border: 1px solid #E5E7EB; border-radius: 0.75rem; outline: none; font-size: 0.75rem; transition: all 0.2s; }
+    .luxury-input:focus { border-color: #D4AF37; background-color: #FFF; }
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-thumb { background: #D4AF37; border-radius: 10px; }
+    .loader { border: 3px solid #F3F3F3; border-top: 3px solid #D4AF37; border-radius: 50%; width: 35px; height: 35px; animation: spin 1s linear infinite; }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+    /* SYSTEM PRINT STYLE TO HIDE BUTTONS IN PRINT MODE */
+    @media print {
+      body * { visibility: hidden; }
+      #invoice-capture, #invoice-capture * { visibility: visible; }
+      #invoice-capture { position: absolute; left: 0; top: 0; width: 100%; border: none; padding: 0; margin: 0; }
+    }
+  </style>
+</head>
+<body class="overflow-x-hidden antialiased text-sm">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+    const CATEGORIES = ['EDP', 'EDT', 'Oud', 'Floral', 'Unisex', 'Room Spray'];
+    const EXP_CATEGORIES = ['នាំចូលស្តុក', 'ទីផ្សារ', 'ជួលហាង', 'ទឹកភ្លើង', 'ផ្សេងៗ'];
+
+    function safeNum(val) {
+      if (val === undefined || val === null || val === "") return 0;
+      const parsed = parseFloat(val);
+      return isNaN(parsed) ? 0 : parsed;
+    }
+
+    async function hashPassword(password) {
+      if (!password) return '';
+      const utf8 = new TextEncoder().encode(password);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', utf8);
+      return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function Icon({ name, size = 16, className = "" }) {
+      const iconRef = useRef(null);
+      useEffect(() => {
+        if (iconRef.current && window.lucide) {
+          iconRef.current.innerHTML = '';
+          const iEl = document.createElement('i');
+          iEl.setAttribute('data-lucide', name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase());
+          if (className) iEl.className = className;
+          iEl.style.width = `${size}px`; iEl.style.height = `${size}px`;
+          iconRef.current.appendChild(iEl);
+          window.lucide.createIcons({ root: iconRef.current });
+        }
+      }, [name, size, className]);
+      return <span ref={iconRef} className="inline-flex items-center justify-center" />;
+    }
+
+    // --- 1. DASHBOARD MODULE ---
+    const DashboardView = ({ db, settings }) => {
+      const totalSales = useMemo(() => db.orders.reduce((s, o) => s + safeNum(o.total), 0), [db.orders]);
+      const totalExp = useMemo(() => db.expenses.reduce((s, e) => s + safeNum(e.amount_riel), 0), [db.expenses]);
+      const netProfit = totalSales - totalExp;
+      const chartRef = useRef(null);
+      const lowStockProducts = db.products.filter(p => safeNum(p.stock) <= (parseInt(settings.stock_alert_threshold) || 5));
+
+      useEffect(() => {
+        if(!chartRef.current) return;
+        const ctx = chartRef.current.getContext('2d');
+        const chart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: ['ចំណូលលក់', 'ចំណាយសរុប', 'ចំណេញសុទ្ធ'],
+            datasets: [{ label: `ហិរញ្ញវត្ថុ (${settings.currency})`, data: [totalSales, totalExp, netProfit], borderColor: '#D4AF37', backgroundColor: 'rgba(212, 175, 55, 0.05)', borderWidth: 2, tension: 0.3, fill: true }]
+          },
+          options: { responsive: true, maintainAspectRatio: false }
+        });
+        return () => chart.destroy();
+      }, [totalSales, totalExp, netProfit, settings.currency]);
+
+      return (
+        <div className="space-y-6">
+          {lowStockProducts.length > 0 && (
+            <div className="bg-amber-50/60 border border-[#D4AF37]/30 p-4 rounded-xl flex items-start gap-3">
+              <Icon name="AlertTriangle" className="text-[#D4AF37]" size={20} />
+              <div>
+                <h4 className="font-bold text-xs mb-1">សារព្រមាន៖ ទឹកអប់ជិតអស់ពីស្តុក!</h4>
+                <div className="flex flex-wrap gap-2">
+                  {lowStockProducts.map(p => <span key={p.id} className="bg-white border text-[10px] px-2.5 py-0.5 rounded font-bold">{p.name} ({p.size}) - សល់ {p.stock}</span>)}
+                </div>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
+            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm"><p className="text-[10px] uppercase tracking-widest text-gray-400 font-bold mb-1">ចំណូលសរុប (Sales)</p><h3 className="text-2xl font-light text-gray-900">{totalSales.toFixed(2)} {settings.currency}</h3></div>
+            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm"><p className="text-[10px] uppercase tracking-widest text-gray-400 font-bold mb-1">ចំណាយសរុប (Expenses)</p><h3 className="text-2xl font-light text-red-800">{totalExp.toFixed(2)} {settings.currency}</h3></div>
+            <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm"><p className="text-[10px] uppercase tracking-widest text-gray-400 font-bold mb-1">ចំណេញសុទ្ធ (Net Profit)</p><h3 className="text-2xl font-bold text-emerald-800">{netProfit.toFixed(2)} {settings.currency}</h3></div>
+          </div>
+          <div className="bg-white p-5 rounded-2xl border border-gray-100 h-80 shadow-sm"><canvas ref={chartRef}></canvas></div>
+        </div>
+      );
+    };
+
+    // --- 2. LUXURY POS REGISTRY ---
+    const POSView = ({ db, setDb, supabase, settings, currentUser, cart, setCart, discount, setDiscount, paymentMethod, setPaymentMethod, receipt, setReceipt }) => {
+      const [search, setSearch] = useState('');
+      const [isCartOpen, setIsCartOpen] = useState(false);
+
+      const subtotal = cart.reduce((s, i) => s + (safeNum(i.price) * i.qty), 0);
+      const discountAmount = safeNum(discount);
+      const total = Math.max(0, subtotal - discountAmount);
+
+      const sendTelegramAlert = async (product) => {
+        if (!settings.tg_bot) return;
+        const msg = `🚨 <b>សារព្រមានពីស្តុក៖</b>\nទឹកអប់ <b>${product.name}</b> ទំហំ <b>${product.size || 'N/A'}</b> នៅសល់ស្តុកត្រឹម <b>${product.stock} ដប</b> ប៉ុណ្ណោះ!`;
+        const targets = [settings.tg_personal_chat, settings.tg_group_chat].filter(id => id && id.trim() !== "");
+        for (let chatId of targets) {
+          try { await fetch(`https://api.telegram.org/bot${settings.tg_bot}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: chatId.trim(), text: msg, parse_mode: 'HTML' }) }); } catch(e) {}
+        }
+      };
+
+      const addToCart = (p) => {
+        if (safeNum(p.stock) <= 0) { alert('អស់ស្តុកហើយបាទ!'); return; }
+        setCart(prev => {
+          const ex = prev.find(i => i.id === p.id);
+          if (ex && ex.qty >= safeNum(p.stock)) return prev;
+          return ex ? prev.map(i => i.id === p.id ? { ...i, qty: i.qty + 1 } : i) : [...prev, { ...p, qty: 1 }];
+        });
+      };
+
+      const checkout = async () => {
+        if(cart.length === 0) return;
+        const updatedProducts = db.products.map(p => {
+          const c = cart.find(ci => ci.id === p.id);
+          if (c) {
+            const newStock = Math.max(0, parseInt(p.stock) - c.qty);
+            if (newStock <= parseInt(settings.stock_alert_threshold)) sendTelegramAlert({ ...p, stock: newStock });
+            return { ...p, stock: newStock };
+          }
+          return p;
+        });
+
+        const newOrder = { id: Date.now(), date: new Date().toISOString().split('T')[0], items: cart.map(i => `${i.name} (${i.size}) x${i.qty}`).join(', '), subtotal: subtotal, discount: discountAmount, total: total, payment_method: paymentMethod, staff: currentUser.name };
+        setDb({ ...db, products: updatedProducts, orders: [newOrder, ...db.orders] });
+        setReceipt(newOrder);
+        setIsCartOpen(false);
+
+        await supabase.from('orders').insert([newOrder]);
+        for (let item of cart) {
+          const p = updatedProducts.find(x => x.id === item.id);
+          if (p) await supabase.from('products').update({ stock: p.stock }).eq('id', p.id);
+        }
+      };
+
+      return (
+        <div className="flex flex-col lg:flex-row gap-6 h-full relative">
+          <div className="flex-1 bg-white rounded-2xl border border-gray-100 shadow-sm flex flex-col overflow-hidden">
+            <div className="p-4 border-b bg-gray-50/50"><input type="text" placeholder="🔍 ស្វែងរកទឹកអប់ប្រណិត (Search fragrance line...)" value={search} onChange={e=>setSearch(e.target.value)} className="w-full p-2.5 bg-white border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-[#D4AF37]" /></div>
+            <div className="flex-1 overflow-y-auto p-5 grid grid-cols-2 md:grid-cols-4 gap-4">
+              {db.products.filter(p => p.name?.toLowerCase().includes(search.toLowerCase()) || p.brand?.toLowerCase().includes(search.toLowerCase())).map(p => (
+                <button key={p.id} onClick={()=>addToCart(p)} className={`bg-white border border-gray-100 p-2.5 rounded-xl text-left transition-all hover:border-[#D4AF37] group ${safeNum(p.stock)<=0?'opacity-30 grayscale':''}`}>
+                  <div className="aspect-[9/16] w-full bg-[#FAF8F5] rounded-lg mb-3 overflow-hidden flex items-center justify-center border border-gray-50 relative">
+                    {p.image ? <img src={p.image} className="w-full h-full object-cover"/> : <Icon name="Sparkles" className="text-gray-300" size={28}/>}
+                  </div>
+                  <h5 className="font-bold text-xs truncate text-gray-900">{p.name}</h5>
+                  <div className="flex justify-between items-center mt-1"><p className="text-[10px] text-gray-400 truncate">{p.brand}</p><span className="text-[9px] bg-amber-50 text-amber-900 font-bold px-1.5 py-0.5 rounded-md font-mono">{p.size}</span></div>
+                  <div className="flex justify-between items-center mt-3 pt-2 border-t border-dashed border-gray-100"><span className="text-xs font-bold text-[#1A1110]">{safeNum(p.price).toFixed(2)} {settings.currency}</span><span className="text-[9px] text-gray-400">សល់: {p.stock}</span></div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="w-full lg:w-80 bg-white border border-gray-100 rounded-2xl shadow-sm flex flex-col">
+            <div className="p-4 border-b bg-gray-50/50 font-bold text-xs tracking-wider uppercase text-gray-500">កន្ត្រកទំនិញ (Current Order)</div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {cart.map(i => (
+                <div key={i.id} className="p-3 border border-gray-100 rounded-xl text-xs bg-[#FDFDFD]">
+                  <div className="flex justify-between font-bold text-gray-900"><span className="truncate max-w-[150px]">{i.name}</span><button onClick={()=>setCart(cart.filter(c=>c.id!==i.id))} className="text-red-400"><Icon name="X" size={14}/></button></div>
+                  <div className="flex justify-between items-center mt-3"><span className="font-bold text-gray-700">{(safeNum(i.price)*i.qty).toFixed(2)} $</span>
+                    <div className="flex items-center bg-gray-50 border rounded-lg p-0.5"><button onClick={()=>setCart(cart.map(c=>c.id===i.id && c.qty>1?{...c,qty:c.qty-1}:c))} className="px-2">-</button><span className="px-2 font-bold">{i.qty}</span><button onClick={()=>setCart(cart.map(c=>c.id===i.id && c.qty<safeNum(i.stock)?{...c,qty:c.qty+1}:c))} className="px-2">+</button></div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="p-4 border-t bg-gray-50/30 text-xs space-y-3">
+              <div className="flex justify-between text-gray-400"><span>តម្លៃសរុប (Subtotal)</span><span className="font-bold text-gray-900">{subtotal.toFixed(2)} $</span></div>
+              <div className="flex justify-between items-center text-gray-400"><span>បញ្ចុះតម្លៃ (Discount $)</span><input type="number" value={discount} onChange={e=>setDiscount(e.target.value)} className="w-20 p-1 bg-white border rounded-lg text-right text-gray-900 font-bold" /></div>
+              <select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)} className="w-full p-2 bg-white border rounded-lg font-medium text-gray-900"><option value="Cash">សាច់ប្រាក់ (Cash)</option><option value="ABA">ABA Pay (ធនាគារ)</option><option value="Card">កាត (Card)</option></select>
+              <hr className="border-dashed"/>
+              <div className="flex justify-between font-bold text-sm pt-1 text-[#1A1110]"><span>ទឹកប្រាក់ត្រូវបង់ (Total)</span><span className="text-base font-black text-[#D4AF37]">{total.toFixed(2)} $</span></div>
+              <button onClick={checkout} disabled={cart.length===0} className="w-full py-3 luxury-gradient text-white text-xs font-bold rounded-xl shadow-sm">ទូទាត់ប្រាក់ (Checkout)</button>
+            </div>
+          </div>
+
+          {/* 🛡️ INVOICE POPUP NODE - FULLY AUTOMATED DISPLAY FOR CHECKOUT & RE-PRINT */}
+          {receipt && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white p-6 rounded-2xl w-full max-w-sm space-y-4 shadow-2xl border relative">
+                <button onClick={()=>{setReceipt(null); setDiscount('0');}} className="absolute top-4 right-4 text-gray-400 hover:text-gray-900 print-hide-btn"><Icon name="X" size={18}/></button>
+                <div id="invoice-capture" className="p-4 bg-white text-center font-mono text-xs space-y-2 text-[#1A1110]">
+                  <h2 className="text-lg font-light tracking-widest text-gray-900">LUMEA</h2>
+                  <p className="text-[9px] text-gray-400 uppercase tracking-widest">Premium Boutique<br/>Tel: 012 345 678</p>
+                  <h4 className="font-bold border-y border-dashed py-1.5 my-3 text-[10px] tracking-widest">វិក្កយបត្រ / RECEIPT</h4>
+                  <div className="text-left space-y-1 text-[10px] text-gray-600">
+                    <div className="flex justify-between"><span>លេខវិក្កយបត្រ:</span><span className="font-bold text-gray-900">#REC{receipt.id.toString().slice(-6)}</span></div>
+                    <div className="flex justify-between"><span>កាលបរិច្ឆេទ:</span><span>{receipt.date}</span></div>
+                    <div className="flex justify-between"><span>អ្នកលក់ (Staff):</span><span>{receipt.staff}</span></div>
+                    <div className="flex justify-between"><span>ទម្រង់ទូទាត់:</span><span>{receipt.payment_method}</span></div>
+                  </div>
+                  <div className="text-left pt-3 border-t border-dashed mt-4 text-[10px] font-sans">
+                    <p className="font-bold text-gray-800">ការពិពណ៌នាទំនិញ៖</p>
+                    <p className="text-gray-600 text-[11px] leading-relaxed italic">{receipt.items}</p>
+                  </div>
+                  <div className="text-right space-y-1 pt-3 text-[10px] border-t border-dashed mt-4">
+                    <div className="flex justify-between text-gray-400"><span>សរុប (Subtotal):</span><span className="text-gray-900 font-bold">${safeNum(receipt.subtotal).toFixed(2)}</span></div>
+                    <div className="flex justify-between text-red-500"><span>បញ្ចុះតម្លៃ (Discount):</span><span>-${safeNum(receipt.discount).toFixed(2)}</span></div>
+                    <div className="flex justify-between font-black text-sm border-t border-dashed pt-2 text-[#1A1110]"><span>Grand Total:</span><span>-${safeNum(receipt.total).toFixed(2)}</span></div>
+                  </div>
+                  {receipt.payment_method === 'ABA' && settings.khqr_url && (
+                    <div className="mt-4 p-3 border border-gray-100 bg-gray-50/50 rounded-xl text-center">
+                      <p className="text-[9px] font-bold text-blue-600 uppercase tracking-widest mb-1">Scan ABA Pay</p>
+                      <img src={settings.khqr_url} className="w-28 h-28 mx-auto border rounded-xl bg-white p-1" />
+                    </div>
+                  )}
+                </div>
+                <div className="flex gap-2 border-t pt-3 print-hide-btn">
+                  <button onClick={() => {setReceipt(null); setDiscount('0');}} className="flex-1 border py-2.5 rounded-xl font-bold text-xs text-gray-500 hover:bg-gray-50">បិទផ្ទាំង (Close Panel)</button>
+                  <button onClick={() => window.print()} className="flex-1 luxury-gradient text-white py-2.5 rounded-xl font-bold text-xs tracking-wider">បោះពុម្ព (Print)</button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // --- 3. PRODUCTS STOCK MODULE ---
+    const ProductsView = ({ db, setDb, supabase, settings }) => {
+      const [isOpen, setIsOpen] = useState(false);
+      const [editingId, setEditingId] = useState(null);
+      const [form, setForm] = useState({ name: '', brand: '', size: '100ml', category: CATEGORIES[0], price: '', stock: '', image: '' });
+
+      const handleImageUpload = (e) => {
+        const file = e.target.files[0];
+        if(file) {
+          const reader = new FileReader();
+          reader.onloadend = () => setForm({...form, image: reader.result});
+          reader.readAsDataURL(file);
+        }
+      };
+
+      const saveProduct = async (e) => {
+        e.preventDefault();
+        const id = editingId || Date.now();
+        const compiled = { ...form, id: id, price: safeNum(form.price), stock: parseInt(form.stock)||0 };
+        setDb({ ...db, products: editingId ? db.products.map(p => p.id === editingId ? compiled : p) : [compiled, ...db.products] });
+        await supabase.from('products').upsert([compiled]);
+        setIsOpen(false); setEditingId(null);
+      };
+
+      return (
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="p-4 border-b bg-gray-50/50 flex justify-between items-center"><h3 className="font-bold text-xs uppercase tracking-wider text-gray-500">បញ្ជីស្តុកទឹកអប់សម្រេច</h3><button onClick={()=>{setEditingId(null); setForm({ name: '', brand: '', size: '100ml', category: CATEGORIES[0], price: '', stock: '', image: '' }); setIsOpen(true);}} className="px-4 py-2 luxury-gradient text-white text-xs font-bold rounded-xl">+ បន្ថែមទឹកអប់</button></div>
+          <div className="overflow-x-auto"><table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-white border-b text-gray-400 uppercase text-[10px]"><tr><th className="p-4">រូបភាព</th><th className="p-4">ឈ្មោះ និងប្រេន</th><th className="p-4">ចំណុះ</th><th className="p-4">តម្លៃលក់</th><th className="p-4">ស្តុក</th><th className="p-4 text-center">សកម្មភាព</th></tr></thead>
+            <tbody>{db.products.map(p=>(
+              <tr key={p.id} className="border-b hover:bg-gray-50/40"><td className="p-4"><img src={p.image || ''} className="w-10 h-10 border rounded-lg object-cover bg-gray-50"/></td><td className="p-4 font-bold text-gray-900">{p.name}<span className="text-gray-400 block text-[10px] font-normal mt-0.5">{p.brand}</span></td><td className="p-4 font-bold text-amber-900">{p.size}</td><td className="p-4 font-black">{safeNum(p.price).toFixed(2)} $</td><td className="p-4 font-bold text-gray-600">{p.stock} ដប</td>
+              <td className="p-4 text-center space-x-2">
+                <button onClick={() => { setForm(p); setEditingId(p.id); setIsOpen(true); }} className="text-blue-500 bg-blue-50 p-1.5 rounded-lg"><Icon name="Edit" size={13}/></button>
+                <button onClick={async()=>{if(confirm("លុបផលិតផលនេះ?")){setDb({...db, products: db.products.filter(x=>x.id!==p.id)}); await supabase.from('products').delete().eq('id', p.id);}}} className="text-red-500 bg-red-50 p-1.5 rounded-lg"><Icon name="Trash2" size={13}/></button>
+              </td></tr>
+            ))}</tbody>
+          </table></div>
+
+          {isOpen && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-white rounded-2xl p-6 w-full max-w-md text-xs space-y-4 shadow-2xl border relative max-h-[90vh] overflow-y-auto">
+                <button type="button" onClick={()=>{setIsOpen(false); setEditingId(null);}} className="absolute top-4 right-4 text-gray-400 hover:text-gray-900"><Icon name="X" size={18}/></button>
+                <h4 className="font-bold border-b pb-2 text-sm text-gray-700">{editingId ? '⚙️ កែប្រែព័ត៌មានទំនិញ':'🚀 បន្ថែមទឹកអប់ប្រណិតថ្មី'}</h4>
+                <div>
+                  <label className="font-bold text-gray-600 block mb-1">រូបភាពផលិតផល</label>
+                  <div className="border-2 border-dashed border-gray-200 rounded-xl p-4 text-center cursor-pointer relative">
+                    <input type="file" accept="image/*" onChange={handleImageUpload} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" />
+                    {form.image ? <div className="h-32 w-full"><img src={form.image} className="h-full w-full object-contain" /></div> : <p className="font-bold text-gray-400 py-4">📸 ថតរូប ឬបញ្ចូលរូបភាព</p>}
+                  </div>
+                </div>
+                <input required placeholder="ឈ្មោះទឹកអប់" value={form.name} onChange={e=>setForm({...form, name:e.target.value})} className="luxury-input" />
+                <div className="grid grid-cols-2 gap-3"><input required placeholder="ទំហំដប (ឧ. 75ml)" value={form.size} onChange={e=>setForm({...form, size:e.target.value})} className="luxury-input" /><input required placeholder="ប្រេន / Brand" value={form.brand} onChange={e=>setForm({...form, brand:e.target.value})} className="luxury-input" /></div>
+                <div className="grid grid-cols-2 gap-3"><input required type="number" step="0.01" placeholder="តម្លៃលក់ ($)" value={form.price} onChange={e=>setForm({...form, price:e.target.value})} className="luxury-input" /><input required type="number" placeholder="ចំនួនស្តុក" value={form.stock} onChange={e=>setForm({...form, stock:e.target.value})} className="luxury-input" /></div>
+                <div className="flex gap-2 pt-2 border-t"><button type="button" onClick={()=>{setIsOpen(false);setEditingId(null);}} className="flex-1 p-2.5 border rounded-xl font-bold text-gray-500">បោះបង់</button><button type="submit" onClick={saveProduct} className="flex-1 luxury-gradient text-white rounded-xl font-bold">រក្សាទុកទិន្នន័យ</button></div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // --- 4. PURCHASE & STOCK ADJUSTMENT MODULE ---
+    const PurchasesView = ({ db, setDb, supabase, settings }) => {
+      const [isOpen, setIsOpen] = useState(false);
+      const [editingId, setEditingId] = useState(null);
+      const [form, setForm] = useState({ productId: '', type: 'Purchase (ទិញចូល)', qty: '', cost_price: '' });
+
+      const openEdit = (p) => {
+        const matchedProd = db.products.find(x => x.name === p.product_name && x.size === p.size);
+        setForm({ productId: matchedProd ? matchedProd.id : '', type: p.type, qty: p.qty, cost_price: p.cost_price });
+        setEditingId(p.id);
+        setIsOpen(true);
+      };
+
+      const saveTransaction = async (e) => {
+        e.preventDefault();
+        const product = db.products.find(p => p.id.toString() === form.productId.toString());
+        if (!product) return;
+
+        const qtyChange = parseInt(form.qty) || 0;
+        const costPrice = safeNum(form.cost_price);
+        
+        let finalStock = parseInt(product.stock);
+        if (editingId) {
+          const oldTx = db.purchases.find(x => x.id === editingId);
+          if (oldTx) {
+            finalStock -= (oldTx.type.includes('ទិញចូល') || oldTx.type.includes('បូក') ? oldTx.qty : -oldTx.qty);
+          }
+        }
+        
+        finalStock += (form.type.includes('ទិញចូល') || form.type.includes('បូក') ? qtyChange : -qtyChange);
+
+        const transaction = { id: editingId || Date.now(), date: new Date().toISOString().split('T')[0], product_name: product.name, size: product.size, type: form.type, qty: qtyChange, cost_price: costPrice, total_cost: (qtyChange * costPrice) };
+        const updatedProduct = { ...product, stock: Math.max(0, finalStock) };
+        let newPurchases = db.purchases || [];
+        if (editingId) {
+          newPurchases = newPurchases.map(x => x.id === editingId ? transaction : x);
+        } else {
+          newPurchases = [transaction, ...newPurchases];
+        }
+
+        setDb({ ...db, products: db.products.map(p => p.id === product.id ? updatedProduct : p), purchases: newPurchases });
+        await supabase.from('purchases').upsert([transaction]);
+        await supabase.from('products').update({ stock: updatedProduct.stock }).eq('id', product.id);
+        
+        setIsOpen(false); setEditingId(null);
+        setForm({ productId: '', type: 'Purchase (ទិញចូល)', qty: '', cost_price: '' });
+      };
+
+      return (
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="p-4 border-b bg-gray-50/50 flex justify-between items-center">
+            <div><h3 className="font-bold text-xs uppercase tracking-wider text-gray-500">ម៉ូឌុលនាំចូល និងកែសម្រួលស្តុក</h3></div>
+            <button onClick={()=>{setEditingId(null); setForm({ productId: '', type: 'Purchase (ទិញចូល)', qty: '', cost_price: '' }); setIsOpen(true);}} className="px-4 py-2 luxury-gradient text-white text-xs font-bold rounded-xl">+ បញ្ចូលប្រតិបត្តិការស្តុក</button>
+          </div>
+          <div className="overflow-x-auto"><table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-white border-b text-gray-400 uppercase text-[10px]"><tr><th className="p-3">ថ្ងៃទី</th><th className="p-3">ឈ្មោះទំនិញ Line</th><th className="p-3">ប្រភេទប្រតិបត្តិការ</th><th className="p-3">ចំនួន</th><th className="p-3">តម្លៃដើម/ដប</th><th className="p-3 text-right">សរុបដើមទុន</th><th className="p-3 text-center">សកម្មភាព</th></tr></thead>
+            <tbody>{(db.purchases || []).map(p=>(
+              <tr key={p.id} className="border-b hover:bg-gray-50/40"><td className="p-3 text-gray-400 font-mono">{p.date}</td><td className="p-3 font-bold text-gray-900">{p.product_name} ({p.size})</td><td className="p-3"><span className={`px-2 py-0.5 rounded text-[10px] font-bold ${p.type.includes('ទិញចូល') || p.type.includes('បូក') ? 'bg-emerald-50 text-emerald-700':'bg-red-50 text-red-700'}`}>{p.type}</span></td><td className="p-3 font-bold">{p.qty} ដប</td><td className="p-3">${safeNum(p.cost_price).toFixed(2)}</td><td className="p-3 text-right font-black text-gray-900">${safeNum(p.total_cost).toFixed(2)}</td>
+              <td className="p-3 text-center space-x-2">
+                <button onClick={()=>openEdit(p)} className="text-blue-500 bg-blue-50 p-1.5 rounded-lg"><Icon name="Edit" size={13}/></button>
+                <button onClick={async()=>{if(confirm("លុបប្រតិបត្តិការស្តុកនេះ?")){setDb({...db, purchases: db.purchases.filter(x=>x.id!==p.id)}); await supabase.from('purchases').delete().eq('id', p.id);}}} className="text-red-500 bg-red-50 p-1.5 rounded-lg"><Icon name="Trash2" size={13}/></button>
+              </td></tr>
+            ))}</tbody>
+          </table></div>
+
+          {isOpen && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl p-6 w-full max-w-sm text-xs space-y-4 shadow-2xl relative">
+                <button type="button" onClick={()=>{setIsOpen(false);setEditingId(null);}} className="absolute top-4 right-4 text-gray-400 hover:text-gray-900"><Icon name="X" size={18}/></button>
+                <h4 className="font-bold border-b pb-2 text-sm text-gray-700">{editingId ? '⚙️ កែប្រែប្រតិបត្តិការស្តុក':'🚀 បញ្ចូលទិន្នន័យស្តុក (Inbound & Adjust)'}</h4>
+                <div>
+                  <label className="font-bold text-gray-600 block mb-1">ជ្រើសរើសទឹកអប់សម្រេច *</label>
+                  <select required value={form.productId} onChange={e=>setForm({...form, productId:e.target.value})} className="luxury-input bg-white font-medium"><option value="">-- សូមជ្រើសរើសទំនិញ --</option>{db.products.map(p=><option key={p.id} value={p.id}>{p.name} ({p.size})</option>)}</select>
+                </div>
+                <div>
+                  <label className="font-bold text-gray-600 block mb-1">ប្រភេទប្រតិបត្តិការ</label>
+                  <select value={form.type} onChange={e=>setForm({...form, type:e.target.value})} className="luxury-input bg-white font-medium"><option value="Purchase (ទិញចូល)">Purchase (ទិញចូលស្តុកថ្មី)</option><option value="Adjustment (បូកស្តុក)">Adjustment + (កែសម្រួលស្តុក - បូកបន្ថែម)</option><option value="Adjustment (ដកស្តុក)">Adjustment - (កែសម្រួលស្តុក - ដកចេញ)</option></select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div><label className="font-bold text-gray-600">ចំនួនដប *</label><input required type="number" placeholder="ឧ. 10" value={form.qty} onChange={e=>setForm({...form, qty:e.target.value})} className="luxury-input mt-1" /></div>
+                  <div><label className="font-bold text-gray-600">តម្លៃដើម/ដប ($)</label><input type="number" step="0.01" placeholder="តម្លៃដើម" disabled={form.type.includes('ដកស្តុក')} value={form.cost_price} onChange={e=>setForm({...form, cost_price:e.target.value})} className="luxury-input mt-1 disabled:opacity-40" /></div>
+                </div>
+                <div className="flex gap-2 pt-2 border-t"><button type="button" onClick={()=>{setIsOpen(false);setEditingId(null);}} className="flex-1 p-2.5 border rounded-xl font-bold text-gray-500">បោះបង់</button><button type="submit" onClick={saveTransaction} className="flex-1 luxury-gradient text-white rounded-xl font-bold">រក្សាទុកការកែប្រែ</button></div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // --- 5. EXPENSES MODULE ---
+    const ExpensesView = ({ db, setDb, supabase, settings }) => {
+      const [isOpen, setIsOpen] = useState(false);
+      const [form, setForm] = useState({ description: '', amount_riel: '', category: EXP_CATEGORIES[0] });
+      const saveExp = async (e) => {
+        e.preventDefault();
+        const compiled = { id: Date.now(), date: new Date().toISOString().split('T')[0], ...form, amount_riel: safeNum(form.amount_riel) };
+        setDb({ ...db, expenses: [compiled, ...db.expenses] });
+        await supabase.from('expenses').insert([compiled]); setIsOpen(false);
+      };
+      return (
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="p-4 border-b flex justify-between items-center"><h3 className="font-bold text-xs uppercase tracking-wider text-gray-500">ការចំណាយទូទៅរបស់ហាង</h3><button onClick={()=>setIsOpen(true)} className="px-3 py-2 bg-red-800 text-white text-xs rounded-xl font-bold">+ កត់ត្រាចំណាយ</button></div>
+          <table className="w-full text-left text-xs border-collapse">
+            <thead><tr className="border-b bg-gray-50/50"><th className="p-3">ថ្ងៃទី</th><th className="p-3">បរិយាយ</th><th className="p-3 text-right">ទឹកប្រាក់</th></tr></thead>
+            <tbody>{db.expenses.map(exp=>(<tr key={exp.id} className="border-b"><td className="p-3 text-gray-400">{exp.date}</td><td className="p-3 font-bold text-gray-900">{exp.description}</td><td className="p-3 text-right text-red-600 font-bold">{safeNum(exp.amount_riel).toFixed(2)} $</td></tr>))}</tbody>
+          </table>
+          {isOpen && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl p-5 w-full max-w-sm text-xs space-y-3 shadow-2xl relative"><button type="button" onClick={()=>setIsOpen(false)} className="absolute top-4 right-4 text-gray-400"><Icon name="X"/></button><input required placeholder="ការពិពណ៌នា" value={form.description} onChange={e=>setForm({...form, description:e.target.value})} className="luxury-input" /><input required type="number" step="0.01" placeholder="ទឹកប្រាក់ ($)" value={form.amount_riel} onChange={e=>setForm({...form, amount_riel:e.target.value})} className="luxury-input" /><button type="submit" onClick={saveExp} className="w-full bg-red-800 text-white py-2.5 rounded-xl font-bold">រក្សាទុកចំណាយ</button></div>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // --- 6. UNIFIED AUDIT REPORTS MODULE ---
+    const ReportsView = ({ db, settings, setReceipt, onTabSwitch }) => {
+      const [activeReportTab, setActiveReportTab] = useState('sales');
+
+      const downloadPDF = (elementId, filename) => {
+        const element = document.getElementById(elementId);
+        const opt = { margin: 0.4, filename: filename, image: { type: 'jpeg', quality: 0.99 }, html2canvas: { scale: 2.5, useCORS: true }, jsPDF: { unit: 'in', format: 'letter', orientation: 'portrait' } };
+        html2pdf().set(opt).from(element).save();
+      };
+
+      const totalSales = useMemo(() => db.orders.reduce((s, o) => s + safeNum(o.total), 0), [db.orders]);
+      const totalExp = useMemo(() => db.expenses.reduce((s, e) => s + safeNum(e.amount_riel), 0), [db.expenses]);
+      const totalPurchaseCost = useMemo(() => (db.purchases || []).reduce((s, p) => s + safeNum(p.total_cost), 0), [db.purchases]);
+      const totalStockAssetValue = useMemo(() => db.products.reduce((s, p) => s + (safeNum(p.price) * safeNum(p.stock)), 0), [db.products]);
+
+      return (
+        <div className="space-y-6">
+          <div className="flex bg-white p-1.5 border rounded-xl gap-2 max-w-2xl shadow-sm overflow-x-auto">
+            <button onClick={()=>setActiveReportTab('sales')} className={`flex-shrink-0 px-4 py-2 text-xs font-bold rounded-lg transition-all ${activeReportTab==='sales'?'luxury-gradient text-white':'text-gray-500 hover:bg-gray-50'}`}>🛍️ របាយការណ៍លក់</button>
+            <button onClick={()=>setActiveReportTab('purchase')} className={`flex-shrink-0 px-4 py-2 text-xs font-bold rounded-lg transition-all ${activeReportTab==='purchase'?'luxury-gradient text-white':'text-gray-500 hover:bg-gray-50'}`}>📦 របាយការណ៍ទិញចូល</button>
+            <button onClick={()=>setActiveReportTab('expense')} className={`flex-shrink-0 px-4 py-2 text-xs font-bold rounded-lg transition-all ${activeReportTab==='expense'?'luxury-gradient text-white':'text-gray-500 hover:bg-gray-50'}`}>💸 របាយការណ៍ចំណាយ</button>
+            <button onClick={()=>setActiveReportTab('stock_item')} className={`flex-shrink-0 px-4 py-2 text-xs font-bold rounded-lg transition-all ${activeReportTab==='stock_item'?'luxury-gradient text-white':'text-gray-500 hover:bg-gray-50'}`}>📊 របាយការណ៍ស្តុកទំនិញ</button>
+          </div>
+
+          {/* TAB 1: SALES REPORT */}
+          {activeReportTab === 'sales' && (
+            <div className="bg-white p-6 rounded-2xl border shadow-sm space-y-4">
+              <div className="flex justify-between items-center border-b pb-3"><h3 className="font-bold text-xs text-gray-400 uppercase tracking-wider">Sales Inflow Statement</h3><button onClick={()=>downloadPDF('sales-pdf-node', 'Lumea_Sales_Report.pdf')} className="px-4 py-2 bg-[#1A1110] text-white text-xs rounded-xl font-bold flex items-center gap-2">⬇️ ទាញយក PDF របាយការណ៍លក់</button></div>
+              <div id="sales-pdf-node" className="p-8 bg-white text-[#1A1110] space-y-6 max-w-4xl mx-auto">
+                <div className="text-center space-y-1 border-b pb-4"><h1 className="text-xl font-semibold tracking-widest uppercase text-gray-900">LUMEA PREMIUM BOUTIQUE</h1><p className="text-[10px] text-gray-400 tracking-wider uppercase font-semibold">របាយការណ៍លក់ទូទៅប្រចាំប្រព័ន្ធ (Sales Revenue Ledger)</p></div>
+                <table className="w-full text-left text-xs border-collapse border border-gray-100"><thead className="bg-gray-50 text-gray-400 font-semibold"><tr><th className="border p-3">ថ្ងៃខែឆ្នាំ</th><th className="border p-3">ព័ត៌មានទឹកអប់</th><th className="border p-3">វិធីបង់ប្រាក់</th><th className="border p-3 text-right">ទឹកប្រាក់សរុប</th><th className="border p-3 text-center print:hidden">សកម្មភាព</th></tr></thead>
+                  <tbody className="text-gray-700 font-medium">{db.orders.map(o=>(<tr key={o.id} className="border-b hover:bg-gray-50/50"><td className="border p-3 font-mono text-gray-400">{o.date}</td><td className="border p-3 text-gray-900 font-sans">{o.items}</td><td className="border p-3"><span className="bg-gray-100 px-2 py-0.5 rounded text-[10px] uppercase font-bold text-gray-600">{o.payment_method}</span></td><td className="border p-3 text-right font-bold text-gray-900">${safeNum(o.total).toFixed(2)}</td>
+                  {/* 🛡️ RE-PRINT COMMAND HUB LINKED TO THE APP ROUTER TAB */}
+                  <td className="border p-3 text-center print:hidden"><button onClick={()=>{ setReceipt(o); onTabSwitch('pos'); }} className="text-amber-600 bg-amber-50 px-3 py-1.5 rounded-xl font-bold flex items-center gap-1 mx-auto text-[10px] border border-amber-200 hover:bg-amber-100 transition-colors"><Icon name="Printer" size={12}/> Re-Print</button></td></tr>))}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: PURCHASE REPORT */}
+          {activeReportTab === 'purchase' && (
+            <div className="bg-white p-6 rounded-2xl border shadow-sm space-y-4">
+              <div className="flex justify-between items-center border-b pb-3"><h3 className="font-bold text-xs text-gray-400 uppercase tracking-wider">Inventory Purchase Statement</h3><button onClick={()=>downloadPDF('purchase-pdf-node', 'Lumea_Purchase_Report.pdf')} className="px-4 py-2 bg-[#1A1110] text-white text-xs rounded-xl font-bold flex items-center gap-2">⬇️ ទាញយក PDF របាយការណ៍ទិញចូល</button></div>
+              <div id="purchase-pdf-node" className="p-8 bg-white text-[#1A1110] space-y-6 max-w-4xl mx-auto">
+                <div className="text-center space-y-1 border-b pb-4"><h1 className="text-xl font-semibold tracking-widest uppercase text-gray-900">LUMEA PREMIUM BOUTIQUE</h1><p className="text-[10px] text-gray-400 tracking-wider uppercase font-semibold">របាយការណ៍ទិញចូល និងកែសម្រួលស្តុក (Stock Inbound Statement)</p></div>
+                <table className="w-full text-left text-xs border-collapse border border-gray-100"><thead className="bg-gray-50 text-gray-400 font-semibold"><tr><th className="border p-3">ថ្ងៃនាំចូល</th><th className="border p-3">ឈ្មោះទឹកអប់ Line</th><th className="border p-3">ប្រភេទប្រតិបត្តិការ</th><th className="border p-3 text-center">ចំនួនដប</th><th className="border p-3 text-right">តម្លៃដើម</th><th className="border p-3 text-right">ដើមទុនសរុប</th></tr></thead>
+                  <tbody className="text-gray-700 font-medium">{db.purchases.map(p=>(<tr key={p.id} className="hover:bg-gray-50/50"><td className="border p-3 font-mono text-gray-400">{p.date}</td><td className="border p-3 text-gray-900">{p.product_name}</td><td className="border p-3"><span className={`px-2 py-0.5 rounded text-[10px] font-bold ${p.type.includes('ទិញចូល') ? 'text-emerald-700 bg-emerald-50':'text-red-700 bg-red-50'}`}>{p.type}</span></td><td className="border p-3 text-center font-bold">{p.qty} ដប</td><td className="border p-3 text-right">${safeNum(p.cost_price).toFixed(2)}</td><td className="border p-3 text-right font-bold text-gray-900">${safeNum(p.total_cost).toFixed(2)}</td></tr>))}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: EXPENSES REPORT */}
+          {activeReportTab === 'expense' && (
+            <div className="bg-white p-6 rounded-2xl border shadow-sm space-y-4">
+              <div className="flex justify-between items-center border-b pb-3"><h3 className="font-bold text-xs text-gray-400 uppercase tracking-wider">Operational Expense Ledger</h3><button onClick={()=>downloadPDF('expense-pdf-node', 'Lumea_Expense_Report.pdf')} className="px-4 py-2 bg-[#1A1110] text-white text-xs rounded-xl font-bold flex items-center gap-2">⬇️ ទាញយក PDF របាយការណ៍ចំណាយ</button></div>
+              <div id="expense-pdf-node" className="p-8 bg-white text-[#1A1110] space-y-6 max-w-4xl mx-auto">
+                <div className="text-center space-y-1 border-b pb-4"><h1 className="text-xl font-semibold tracking-widest uppercase text-gray-900">LUMEA PREMIUM BOUTIQUE</h1><p className="text-[10px] text-gray-400 tracking-wider uppercase font-semibold">របាយការណ៍ចំណាយប្រតិបត្តិការទូទៅ (Store Expense Balance)</p></div>
+                <table className="w-full text-left text-xs border-collapse border border-gray-100"><thead className="bg-gray-50 text-gray-400 font-semibold"><tr><th className="border p-3">ថ្ងៃខែឆ្នាំ</th><th className="border p-3">បរិយាយការចំណាយ</th><th className="border p-3 text-right">ទឹកប្រាក់ចំណាយ</th></tr></thead>
+                  <tbody className="text-gray-700 font-medium">{db.expenses.map(e=>(<tr key={e.id} className="border-b hover:bg-gray-50/50"><td className="border p-3 font-mono text-gray-400">{e.date}</td><td className="border p-3 text-gray-900 font-bold">{e.description}</td><td className="border p-3 text-right font-bold text-red-600">${safeNum(e.amount_riel).toFixed(2)}</td></tr>))}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: STOCK BY ITEM REPORT */}
+          {activeReportTab === 'stock_item' && (
+            <div className="bg-white p-6 rounded-2xl border shadow-sm space-y-4">
+              <div className="flex justify-between items-center border-b pb-3"><h3 className="font-bold text-xs text-gray-400 uppercase tracking-wider">Boutique Inventory Balance</h3><button onClick={()=>downloadPDF('stock-item-pdf-node', 'Lumea_Inventory_Asset_Report.pdf')} className="px-4 py-2 bg-[#1A1110] text-white text-xs rounded-xl font-bold flex items-center gap-2">⬇️ ទាញយក PDF របាយការណ៍ស្តុក</button></div>
+              <div id="stock-item-pdf-node" className="p-8 bg-white text-[#1A1110] space-y-6 max-w-4xl mx-auto">
+                <div className="text-center space-y-1 border-b pb-4"><h1 className="text-xl font-semibold tracking-widest uppercase text-gray-900">LUMEA PREMIUM BOUTIQUE</h1><p className="text-[10px] text-gray-400 tracking-wider uppercase font-semibold">របាយការណ៍សមតុល្យស្តុកលម្អិតតាមមុខទំនិញ (Inventory Asset Audit Ledger)</p></div>
+                <div className="p-4 bg-gray-50 rounded-xl flex justify-between items-center text-xs border border-dashed border-gray-200"><span className="font-bold uppercase tracking-wider text-gray-500">សរុបតម្លៃទ្រព្យសកម្មគាំងក្នុងស្តុកសរុប៖</span><span className="text-sm font-black text-gray-900">${totalStockAssetValue.toFixed(2)} USD</span></div>
+                <table className="w-full text-left text-xs border-collapse border border-gray-100"><thead className="bg-gray-50 text-gray-400 font-semibold"><tr><th className="border p-3">ឈ្មោះទឹកអប់ Line</th><th className="border p-3">ប្រេន</th><th className="border p-3 text-center">ទំហំ</th><th className="border p-3 text-center">ស្តុកសល់</th><th className="border p-3 text-right">តម្លៃលក់</th><th className="border p-3 text-right">ទុនសរុបក្នុងស្តុក</th><th className="border p-3 text-center">ស្ថានភាព</th></tr></thead>
+                  <tbody className="text-gray-700 font-medium">{db.products.map(p => { const isLow = safeNum(p.stock) <= (parseInt(settings.stock_alert_threshold) || 5); return (
+                    <tr key={p.id} className="border-b hover:bg-gray-50/50"><td className="border p-3 font-bold text-gray-900">{p.name}</td><td className="border p-3 text-gray-500">{p.brand}</td><td className="border p-3 text-center font-mono font-bold text-amber-900">{p.size}</td><td className="border p-3 text-center font-bold">{p.stock} ដប</td><td className="border p-3 text-right">${safeNum(p.price).toFixed(2)}</td><td className="border p-3 text-right font-bold text-gray-900">${(safeNum(p.price)*safeNum(p.stock)).toFixed(2)}</td><td className="border p-3 text-center"><span className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase ${isLow ? 'bg-red-50 text-red-700 border border-red-100':'bg-green-50 text-green-700 border border-green-100'}`}>{isLow ? 'ជិតអស់ស្តុក':'សុវត្ថិភាព'}</span></td></tr>
+                  ); })}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // --- 7. STAFF MANAGEMENT ---
+    const UsersView = ({ db, setDb, supabase, currentUser }) => {
+      const [isOpen, setIsOpen] = useState(false);
+      const [editingId, setEditingId] = useState(null);
+      const [form, setForm] = useState({ name: '', username: '', email: '', role: 'sales', password: '' });
+      const saveUser = async (e) => {
+        e.preventDefault(); const cleanUser = form.username.toLowerCase().trim();
+        let securePass = form.password ? await hashPassword(form.password) : db.users.find(u=>u.id === editingId).password;
+        const compiled = { ...form, id: editingId || Date.now(), username: cleanUser, active: 'true', password: securePass };
+        setDb({ ...db, users: editingId ? db.users.map(u => u.id === editingId ? compiled : u) : [...db.users, compiled] });
+        await supabase.from('users').upsert([compiled]); setIsOpen(false);
+      };
+      return (
+        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+          <div className="p-4 border-b bg-gray-50/50 flex justify-between items-center"><h3 className="font-bold text-xs uppercase tracking-wider text-gray-500">គណនីបុគ្គលិកហាង</h3><button onClick={()=>{setEditingId(null); setIsOpen(true);}} className="px-3 py-2 luxury-gradient text-white text-xs font-bold rounded-xl">+ បង្កើតបុគ្គលិក</button></div>
+          <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {db.users.map(u => ( <div key={u.id} className="p-4 border border-gray-100 rounded-xl flex justify-between items-center bg-[#FAFAF9]"><div><h4 className="font-bold text-xs text-gray-900">{u.name}</h4><p className="text-[11px] text-gray-400 font-mono">@{u.username} | {u.role}</p></div><button onClick={()=>{ setForm(u); setEditingId(u.id); setIsOpen(true); }} className="text-gray-500 p-2 border bg-white rounded-lg"><Icon name="Edit" size={13}/></button></div> ))}
+          </div>
+          {isOpen && (
+            <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+              <form onSubmit={saveUser} className="bg-white rounded-2xl p-5 w-full max-w-sm text-xs space-y-4 shadow-2xl relative">
+                <button type="button" onClick={()=>setIsOpen(false)} className="absolute top-4 right-4 text-gray-400"><Icon name="X"/></button>
+                <input required placeholder="ឈ្មោះបុគ្គលិក" value={form.name} onChange={e=>setForm({...form, name:e.target.value})} className="luxury-input" />
+                <input required placeholder="Username" value={form.username} onChange={e=>setForm({...form, username:e.target.value})} className="luxury-input font-mono" />
+                <select value={form.role} onChange={e=>setForm({...form, role:e.target.value})} className="luxury-input bg-white"><option value="sales">Sales (ផ្នែកលក់)</option><option value="cashier">Cashier (អ្នកគិតប្រាក់)</option><option value="admin">Admin (ម្ចាស់ហាង)</option></select>
+                <input type="password" placeholder="ពាក្យសម្ងាត់" onChange={e=>setForm({...form, password:e.target.value})} className="luxury-input" />
+                <button type="submit" onClick={saveUser} className="w-full luxury-gradient text-white py-2.5 rounded-xl font-bold">រក្សាទុកព័ត៌មានបុគ្គលិក</button>
+              </form>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // --- 8. GLOBAL MASTER SETTINGS ---
+    const SettingsView = ({ settings, setSettings, supabase }) => {
+      const [form, setForm] = useState(settings);
+      const handleSave = async (e) => {
+        e.preventDefault(); setSettings(form);
+        await supabase.from('settings').upsert([form]); alert("ការកំណត់ត្រូវបានរក្សាទុកទៅ Supabase ជោគជ័យ!");
+      };
+      return (
+        <div className="bg-white rounded-2xl border p-6 max-w-lg shadow-sm border-gray-100">
+          <h3 className="font-black text-xs uppercase tracking-wider text-gray-400 mb-6 border-b pb-2">ការកំណត់ master controls</h3>
+          <form onSubmit={handleSave} className="space-y-4 text-xs font-medium">
+            <div><label className="font-bold text-gray-600 block mb-1">រូបិយប័ណ្ណគោល</label><input value={form.currency} onChange={e=>setForm({...form, currency:e.target.value})} className="luxury-input font-bold" /></div>
+            <div><label className="font-bold text-gray-600 block mb-1">កម្រិតជូនដំណឹងស្តុកទាប</label><input type="number" value={form.stock_alert_threshold} onChange={e=>setForm({...form, stock_alert_threshold:e.target.value})} className="luxury-input" /></div>
+            <div><label className="font-bold text-gray-600 block mb-1 text-blue-600">លីងរូបភាព KHQR Code (ABA)</label><input type="text" value={form.khqr_url} onChange={e=>setForm({...form, khqr_url:e.target.value})} className="luxury-input font-mono" /></div>
+            <div className="pt-4 border-t border-dashed border-gray-200">
+              <input type="text" placeholder="Telegram Bot Token" value={form.tg_bot} onChange={e=>setForm({...form, tg_bot:e.target.value})} className="luxury-input font-mono mb-2" />
+              <div className="grid grid-cols-2 gap-2">
+                <input type="text" placeholder="Personal Chat ID" value={form.tg_personal_chat} onChange={e=>setForm({...form, tg_personal_chat:e.target.value})} className="luxury-input font-mono" />
+                <input type="text" placeholder="Group Chat ID" value={form.tg_group_chat} onChange={e=>setForm({...form, tg_group_chat:e.target.value})} className="luxury-input font-mono" />
+              </div>
+            </div>
+            <button type="submit" onClick={handleSave} className="w-full py-3 luxury-gradient text-white text-xs font-bold rounded-xl">រក្សាទុកការកំណត់</button>
+          </form>
+        </div>
+      );
+    };
+
+    // --- MAIN APP CONTROLLER CONTAINER ---
+    function AppController() {
+      const SUPABASE_URL = "https://toekslkmxnhvchcrgwcw.supabase.co"; 
+      const SUPABASE_ANON_KEY = "sb_publishable_4rg_ltbTFgepeRb7ShLsuw_TYPG9Ip9";
+
+      const supabase = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
+      const [settings, setSettings] = useState({ id: 1, currency: '$', stock_alert_threshold: 5, tg_bot: '', tg_personal_chat: '', tg_group_chat: '', khqr_url: '' });
+      const [isLoaded, setIsLoaded] = useState(false);
+      const [isSyncing, setIsSyncing] = useState(true);
+      const [db, setDb] = useState({ products: [], users: [], expenses: [], orders: [], purchases: [] });
+      const [currentUser, setCurrentUser] = useState(null);
+      const [activeTab, setActiveTab] = useState('dashboard');
+      
+      const [receipt, setReceipt] = useState(null); 
+      const [cart, setCart] = useState([]);
+      const [discount, setDiscount] = useState('0');
+      const [paymentMethod, setPaymentMethod] = useState('Cash');
+
+      useEffect(() => { const t = setInterval(()=>{if(window.lucide && window.Chart && window.supabase){clearInterval(t); setIsLoaded(true);}}, 200); }, []);
+
+      useEffect(() => {
+        if (!supabase) return;
+        const loadSupabaseData = async () => {
+          setIsSyncing(true);
+          try {
+            const p = await supabase.from('products').select('*');
+            const u = await supabase.from('users').select('*');
+            const e = await supabase.from('expenses').select('*');
+            const o = await supabase.from('orders').select('*').order('id', { ascending: false });
+            const pc = await supabase.from('purchases').select('*').order('id', { ascending: false });
+            const s = await supabase.from('settings').select('*').eq('id', 1);
+
+            setDb({ products: p.data||[], users: u.data||[], expenses: e.data||[], orders: o.data||[], purchases: pc.data||[] });
+            if (s.data && s.data.length > 0) setSettings(s.data[0]);
+          } catch(err) { console.error(err); }
+          setIsSyncing(false);
+        };
+        loadSupabaseData();
+      }, [isLoaded]);
+
+      const apiCall = async (action, sheet, data, id=null) => { return {status:'supabase_handled'}; };
+
+      if (!isLoaded) return <div className="min-h-screen flex items-center justify-center bg-[#FAF8F5]"><div className="loader"></div></div>;
+      if (isSyncing) return <div className="min-h-screen flex flex-col items-center justify-center bg-[#FAF8F5] text-xs font-bold text-gray-400"><div className="loader mb-3"></div><p className="tracking-widest uppercase">Connecting to Lumea Live Database Core...</p></div>;
+
+      if (!currentUser) {
+        return (
+          <div className="min-h-screen flex items-center justify-center bg-[#FAF8F5] p-4">
+            <div className="w-full max-w-sm bg-white p-8 rounded-2xl shadow-xl border text-center text-xs space-y-6">
+              <div className="w-14 h-14 luxury-gradient text-[#D4AF37] rounded-full flex items-center justify-center mx-auto shadow-md"><Icon name="Sparkles" size={24} /></div>
+              <div><h2 className="font-light text-base uppercase tracking-widest text-gray-900">LUMEA</h2><p className="text-[9px] text-gray-400 tracking-wider uppercase mt-0.5">Enterprise Registry Controls</p></div>
+              <div className="space-y-4">
+                <input type="text" id="lu" placeholder="Username" className="w-full p-3.5 border rounded-xl bg-gray-50 text-center focus:outline-none focus:bg-white font-medium" />
+                <input type="password" id="lp" placeholder="Password" className="w-full p-3.5 border rounded-xl bg-gray-50 text-center focus:outline-none focus:bg-white font-medium" />
+                <button onClick={async()=>{
+                  const u = document.getElementById('lu').value.toLowerCase().trim(); const p = document.getElementById('lp').value;
+                  const user = db.users.find(x => x.username.toLowerCase() === u);
+                  if(user && (await hashPassword(p)) === user.password) setCurrentUser(user);
+                  else if(db.users.length === 0) {
+                     const firstAdmin = { id: Date.now(), username: u, name: 'Master Root', role: 'admin', active: 'true', password: await hashPassword(p) };
+                     await supabase.from('users').insert([firstAdmin]); setCurrentUser(firstAdmin);
+                  } else alert("ខុសព័ត៌មាន!");
+                }} className="w-full py-3.5 luxury-gradient text-white text-xs font-bold tracking-widest uppercase rounded-xl">Authenticate</button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div className="flex h-screen overflow-hidden bg-[#FBF9F6]">
+          <aside className="w-64 h-full luxury-gradient text-white flex flex-col flex-shrink-0 shadow-2xl relative">
+            <div className="p-5 text-center border-b border-white/5 space-y-0.5"><h2 className="font-light text-base tracking-widest text-white uppercase">LUMEA</h2><p className="text-[9px] gold-text tracking-widest font-bold uppercase">Enterprise Version</p></div>
+            <nav className="flex-1 p-4 space-y-1.5 text-xs font-bold overflow-y-auto">
+              {[
+                {id:'dashboard',icon:'LayoutDashboard',lb:'ផ្ទាំងគ្រប់គ្រង Control'},
+                {id:'pos',icon:'ShoppingCart',lb:'ប្រព័ន្ធលក់ទំនិញ (POS)'},
+                {id:'products',icon:'Package',lb:'ស្តុកទឹកអប់សម្រេច'},
+                {id:'purchases',icon:'ArrowUpDown',lb:'ទិញចូល & កែស្តុក'},
+                {id:'expenses',icon:'Receipt',lb:'ការចំណាយហាង'},
+                {id:'reports',icon:'FileText',lb:'របាយការណ៍ហិរញ្ញវត្ថុ PDF'},
+                {id:'users',icon:'Users',lb:'ការគ្រប់គ្រងបុគ្គលិក'},
+                {id:'settings',icon:'Settings',lb:'ការកំណត់ master'}
+              ].map(i => (
+                (currentUser.role === 'admin' || (i.id !== 'users' && i.id !== 'settings' && i.id !== 'products' && i.id !== 'reports' && i.id !== 'purchases')) && (
+                  <button key={i.id} onClick={()=>setActiveTab(i.id)} className={`w-full flex items-center gap-3.5 p-3.5 rounded-xl transition-all duration-200 tracking-wide ${activeTab===i.id?'bg-[#D4AF37] text-black shadow-md font-bold':'text-gray-300 hover:bg-white/5 hover:text-white'}`}><Icon name={i.icon} size={15}/> {i.lb}</button>
+                )
+              ))}
+            </nav>
+            <div className="p-4 border-t border-white/5 bg-black/30 text-xs flex items-center justify-between">
+              <div className="truncate pr-2"><p className="font-bold text-gray-100 truncate">{currentUser.name}</p></div>
+              <button onClick={()=>setCurrentUser(null)} className="p-2 bg-red-900/30 text-red-400 rounded-xl"><Icon name="LogOut" size={14}/></button>
+            </div>
+          </aside>
+
+          <main className="flex-1 flex flex-col h-full overflow-hidden">
+            <header className="h-16 bg-white border-b border-gray-100 flex items-center px-6 shadow-sm justify-between"><h2 className="font-bold text-xs tracking-widest text-[#1A1110] uppercase">{activeTab.toUpperCase()} SUITE</h2><div className="text-[10px] text-gray-400 font-mono">{currentUser.name}</div></header>
+            <div className="flex-1 overflow-y-auto p-6 pb-24">
+              {activeTab === 'dashboard' && <DashboardView db={db} settings={settings} />}
+              {activeTab === 'pos' && <POSView db={db} setDb={setDb} supabase={supabase} settings={settings} currentUser={currentUser} cart={cart} setCart={setCart} discount={discount} setDiscount={setDiscount} paymentMethod={paymentMethod} setPaymentMethod={setPaymentMethod} receipt={receipt} setReceipt={setReceipt} />}
+              {activeTab === 'products' && currentUser?.role === 'admin' && <ProductsView db={db} setDb={setDb} supabase={supabase} settings={settings} />}
+              {activeTab === 'purchases' && currentUser?.role === 'admin' && <PurchasesView db={db} setDb={setDb} supabase={supabase} settings={settings} />}
+              {activeTab === 'expenses' && <ExpensesView db={db} setDb={setDb} supabase={supabase} settings={settings} />}
+              {activeTab === 'reports' && currentUser?.role === 'admin' && <ReportsView db={db} settings={settings} setReceipt={setReceipt} onTabSwitch={setActiveTab} />}
+              {activeTab === 'users' && currentUser?.role === 'admin' && <UsersView db={db} setDb={setDb} supabase={supabase} currentUser={currentUser} />}
+              {activeTab === 'settings' && currentUser?.role === 'admin' && <SettingsView settings={settings} setSettings={setSettings} supabase={supabase} />}
+            </div>
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<AppController />);
+  </script>
+</body>
+</html>
